@@ -1,49 +1,49 @@
 #!/usr/bin/env bash
 # Tier classification fixture for dependency-autopilot.yml.
 #
-# The classifier lives in a workflow `run:` block, which nothing could execute
-# in isolation, so its behavior was only ever reasoned about. This mirrors that
-# logic and pins it against REAL PR titles (the six security PRs open on
-# pushbot when this was written) plus the shapes that must not regress.
-#
-# Keep in lockstep with the `--- classify risk tier ---` block in
-# .github/workflows/dependency-autopilot.yml. If you change one, change both;
-# the point is that a misclassification shows up here, not in production.
+# Run just the committed classifier from triage, not the surrounding workflow.
+# The historical cases below should detect a change to the code CI deploys,
+# not merely a change to a test copy of that code.
 set -uo pipefail
 
+workflow="$(dirname -- "${BASH_SOURCE[0]}")/../.github/workflows/dependency-autopilot.yml"
+classifier="$(python3 - "$workflow" <<'PYTHON'
+from pathlib import Path
+import sys
+
+import yaml
+
+workflow = yaml.safe_load(Path(sys.argv[1]).read_text(encoding="utf-8"))
+steps = [step for step in workflow["jobs"]["triage"]["steps"] if step.get("id") == "triage"]
+if len(steps) != 1 or not isinstance(steps[0].get("run"), str):
+    sys.exit("classifier fixture: expected one triage run step")
+
+lines = steps[0]["run"].splitlines()
+start = "# Keep this classifier in lockstep with tests/classify-tier.test.sh."
+stop = 'if [ "$allgreen" != "1" ]; then tier="review"; reason="${reason}; not all CI green"; fi'
+if lines.count(start) != 1 or lines.count(stop) != 1:
+    sys.exit("classifier fixture: expected one begin and one end boundary")
+
+fragment = lines[lines.index(start) + 1 : lines.index(stop)]
+if not fragment or fragment[0] != 'tier="review"; reason="unclassified"' or fragment[-1] != "fi":
+    sys.exit("classifier fixture: unexpected classifier boundaries")
+print("\n".join(fragment))
+PYTHON
+)" || exit 1
+
 classify() {
-  local title="$1" BRANCH="$2" tier reason
-  tier="review"; reason="unclassified"
-  if [[ "$BRANCH" == *"minor-and-patch"* || "$BRANCH" == *"github-actions"* || "$BRANCH" == *"github_actions"* ]]; then
-    tier="safe"; reason="grouped minor/patch"
-  elif [[ "$title" == *"[SECURITY]"* ]]; then
-    tier="review"
-    if [[ "$title" =~ @[^0-9]*([0-9]+)\.[0-9]+.*\ to\ \>?=?v?([0-9]+) ]]; then
-      sfM="${BASH_REMATCH[1]}"; stM="${BASH_REMATCH[2]}"
-      if [ "$sfM" != "$stM" ]; then
-        reason="security advisory, major line ${sfM}.x -> ${stM}.x — human review"
-      else
-        reason="security advisory within ${sfM}.x — human review"
-      fi
-    else
-      reason="security advisory — human review"
-    fi
-  elif [[ "$title" =~ from\ ([0-9]+)\.([0-9]+)\.[0-9]+.*to\ ([0-9]+)\.([0-9]+)\.[0-9]+ ]]; then
-    fM="${BASH_REMATCH[1]}"; fm="${BASH_REMATCH[2]}"; tM="${BASH_REMATCH[3]}"; tm="${BASH_REMATCH[4]}"
-    if [ "$fM" != "$tM" ]; then
-      tier="review"; reason="major bump ${fM}.x -> ${tM}.x"
-    elif [ "$fM" = "0" ] && [ "$fm" != "$tm" ]; then
-      tier="review"; reason="0.x minor (${fM}.${fm} -> ${tM}.${tm}) — semver allows breaking"
-    else
-      tier="safe"; reason="single non-major bump"
-    fi
-  fi
-  printf '%-7s %s\n' "$tier" "$reason"
+  printf '%s\n' 'title=$1 BRANCH=$2' "$classifier" 'printf "%-7s %s\n" "$tier" "$reason"' |
+    env -i PATH=/dev/null "$BASH" --noprofile --norc -epru -s -- "$1" "$2"
 }
 
 fails=0
 check() { # label expected_tier expected_reason_substr title branch
-  local out; out="$(classify "$4" "$5")"
+  local out
+  if ! out="$(classify "$4" "$5")"; then
+    printf 'FAIL - %s\n       classifier process failed\n' "$1"
+    fails=$((fails+1))
+    return
+  fi
   local tier="${out%% *}"
   if [[ "$tier" == "$2" && "$out" == *"$3"* ]]; then
     printf 'ok   - %s\n       -> %s\n' "$1" "$out"
