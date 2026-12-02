@@ -56,6 +56,11 @@ def mit(*notices, title='MIT License\n\n'):
     return title + '\n'.join(notices) + '\n\n' + BODY
 
 
+def drifted_license_files():
+    """An existing MIT license with a holder line the sweep should rewrite."""
+    return {'LICENSE': mit('Copyright (c) 2026 Example Holdings')}
+
+
 def sole_owner():
     return True, ''
 
@@ -636,7 +641,7 @@ class SweepTests(SweepCase):
         self.assertEqual((code, gh.posts), (0, []))
 
     def test_report_mode_writes_nothing(self):
-        self.tree('drift', {'LICENSE': mit('Copyright (c) 2026 Example Holdings')})
+        self.tree('drift', drifted_license_files())
         gh = FakeGh([repo('drift')], self.trees)
         code, text = self.sweep(gh, apply=False)
         self.assertEqual(gh.posts, [])
@@ -644,7 +649,7 @@ class SweepTests(SweepCase):
         self.assertEqual(code, 1)
 
     def test_apply_opens_one_pull_request_with_the_rendered_file(self):
-        self.tree('drift', {'LICENSE': mit('Copyright (c) 2026 Example Holdings')})
+        self.tree('drift', drifted_license_files())
         gh = FakeGh([repo('drift')], self.trees)
         code, text = self.sweep(gh, apply=True)
         paths = [path for _m, path, _b in gh.posts]
@@ -659,7 +664,7 @@ class SweepTests(SweepCase):
         self.assertEqual(code, 1)
 
     def test_an_open_pull_request_for_the_same_change_is_not_duplicated(self):
-        self.tree('drift', {'LICENSE': mit('Copyright (c) 2026 Example Holdings')})
+        self.tree('drift', drifted_license_files())
         branch = lp.BRANCH_PREFIX + lp.digest_of({'LICENSE': mit(OURS)})
         gh = FakeGh([repo('drift')], self.trees, pulls={('drift', branch): [[3, 'open', None]]})
         code, text = self.sweep(gh, apply=True)
@@ -668,7 +673,7 @@ class SweepTests(SweepCase):
         self.assertEqual(code, 1)
 
     def test_a_closed_pull_request_is_respected(self):
-        self.tree('drift', {'LICENSE': mit('Copyright (c) 2026 Example Holdings')})
+        self.tree('drift', drifted_license_files())
         branch = lp.BRANCH_PREFIX + lp.digest_of({'LICENSE': mit(OURS)})
         gh = FakeGh([repo('drift')], self.trees, pulls={('drift', branch): [[3, 'closed', None]]})
         code, text = self.sweep(gh, apply=True)
@@ -680,7 +685,7 @@ class SweepTests(SweepCase):
         # Seen on the runner, 2026-11-26 (home-infrastructure run 45739098708): the
         # file had drifted back after the sweep's pull request for the same change
         # merged. Someone changed it, so it is theirs to settle.
-        self.tree('drift', {'LICENSE': mit('Copyright (c) 2026 Example Holdings')})
+        self.tree('drift', drifted_license_files())
         branch = lp.BRANCH_PREFIX + lp.digest_of({'LICENSE': mit(OURS)})
         gh = FakeGh([repo('drift')], self.trees,
                     pulls={('drift', branch): [[3, 'closed', '2026-11-25T23:00:00Z']]})
@@ -692,7 +697,7 @@ class SweepTests(SweepCase):
         self.assertEqual(code, 2)
 
     def test_a_superseded_pull_request_is_closed_with_a_pointer(self):
-        self.tree('drift', {'LICENSE': mit('Copyright (c) 2026 Example Holdings')})
+        self.tree('drift', drifted_license_files())
         gh = FakeGh([repo('drift')], self.trees,
                     pulls={('drift', lp.BRANCH_PREFIX + 'olddigest0'): [[2, 'open', None]]})
         self.sweep(gh, apply=True)
@@ -729,7 +734,7 @@ class SweepTests(SweepCase):
         self.assertEqual(code, 1)
 
     def test_changed_license_branch_is_asked_for_its_detected_license(self):
-        self.tree('drift', {'LICENSE': mit('Copyright (c) 2026 Example Holdings')})
+        self.tree('drift', drifted_license_files())
         gh = FakeGh([repo('drift')], self.trees)
         self.sweep(gh, apply=True)
         self.assertEqual(len(gh.gets), 1)
@@ -754,7 +759,7 @@ class SweepTests(SweepCase):
     def test_branch_that_github_does_not_detect_is_flagged(self):
         # The commit the branch starts from reads MIT when asked for by id, so
         # the change is what lost the license.
-        self.tree('drift', {'LICENSE': mit('Copyright (c) 2026 Example Holdings')})
+        self.tree('drift', drifted_license_files())
         gh = FakeGh([repo('drift')], self.trees, detected_on_branch='NOASSERTION')
         code, text = self.sweep(gh, apply=True)
         self.assertIn('GitHub detects NOASSERTION on chore/license-policy-', text)
@@ -767,8 +772,8 @@ class SweepTests(SweepCase):
         # Seen 2026-11-26 on two repositories holding LICENSE and REPORT-LICENSE.md:
         # GitHub names the license only for the default branch asked for by name.
         # Every other ref reads NOASSERTION, that branch's own commit by id included.
-        self.tree('drift', {'LICENSE': mit('Copyright (c) 2026 Example Holdings'),
-                            'REPORT-LICENSE.md': 'Notes: CC BY-ND 4.0\n'})
+        self.tree('drift', drifted_license_files() |
+                  {'REPORT-LICENSE.md': 'Notes: CC BY-ND 4.0\n'})
         gh = FakeGh([repo('drift')], self.trees, detected_on_branch='NOASSERTION',
                     detected_by_id='NOASSERTION')
         code, text = self.sweep(gh, apply=True)
@@ -801,7 +806,7 @@ class RefixTests(SweepCase):
     """A file that differs again after the sweep's pull request for it merged."""
 
     def drifted(self, pulls, **other_files):
-        self.tree('drift', {'LICENSE': mit('Copyright (c) 2026 Example Holdings'), **other_files})
+        self.tree('drift', drifted_license_files() | other_files)
         self.writes = {'LICENSE': mit(OURS)}
         self.branch = lp.BRANCH_PREFIX + lp.digest_of(self.writes)
         return FakeGh([repo('drift')], self.trees, pulls={('drift', self.branch): pulls})
@@ -1124,7 +1129,7 @@ class MergeTests(SweepCase):
             name, files = 'bare', {'README.md': 'x\n'}
             writes = {'LICENSE': mit(OURS.replace('2026', '2025'))}
         else:
-            name, files = 'drift', {'LICENSE': mit('Copyright (c) 2026 Example Holdings')}
+            name, files = 'drift', drifted_license_files()
             writes = {'LICENSE': mit(OURS)}
         self.tree(name, dict(files, **(extra or {})))
         branch = lp.BRANCH_PREFIX + lp.digest_of(writes)
@@ -1649,7 +1654,7 @@ class MergeTests(SweepCase):
         pending = [[{'name': 'test', 'status': 'queued', 'conclusion': None}]]
         rows, pulls, scripts = [], {}, []
         for name in ('one', 'two'):
-            self.tree(name, {'LICENSE': mit('Copyright (c) 2026 Example Holdings')})
+            self.tree(name, drifted_license_files())
             branch = lp.BRANCH_PREFIX + lp.digest_of({'LICENSE': mit(OURS)})
             pulls[(name, branch)] = [[12, 'open', None]]
             rows.append(repo(name))
