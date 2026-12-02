@@ -645,6 +645,16 @@ elif name == "codex":
 '''
 
 
+def _read_calls(path):
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+def _read_outputs(path):
+    return dict(line.split("=", 1) for line in path.read_text().splitlines())
+
+
 class ShellHarness:
     def __init__(self, config):
         self.temp = tempfile.TemporaryDirectory(prefix="dependency-autopilot-test-")
@@ -691,12 +701,10 @@ class ShellHarness:
         )
 
     def calls(self):
-        if not self.calls_path.exists():
-            return []
-        return [json.loads(line) for line in self.calls_path.read_text().splitlines()]
+        return _read_calls(self.calls_path)
 
     def outputs(self):
-        return dict(line.split("=", 1) for line in self.output.read_text().splitlines())
+        return _read_outputs(self.output)
 
 
 class RealGitHarness:
@@ -783,9 +791,7 @@ os.execv(real_git, [real_git, *args])
         )
 
     def calls(self):
-        if not self.calls_path.exists():
-            return []
-        return [json.loads(line) for line in self.calls_path.read_text().splitlines()]
+        return _read_calls(self.calls_path)
 
     def outputs(self):
-        return dict(line.split("=", 1) for line in self.output.read_text().splitlines())
+        return _read_outputs(self.output)
