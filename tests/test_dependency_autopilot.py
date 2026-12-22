@@ -8,6 +8,8 @@ import unittest
 import autopilot_harness
 from autopilot_harness import (
     BRANCH,
+    HANDED_OFF,
+    HANDOFF_LABEL,
     NEW_SHA,
     OLD_SHA,
     ROOT,
@@ -42,8 +44,8 @@ class WorkflowTests(unittest.TestCase):
     def mutation_calls(self, harness):
         return autopilot_harness.mutation_calls(harness)
 
-    def assert_queued(self, harness):
-        autopilot_harness.assert_queued(self, harness)
+    def assert_handed_to_person(self, harness):
+        autopilot_harness.assert_handed_to_person(self, harness)
 
     def assert_root_concurrency(self, workflow):
         autopilot_harness.assert_root_concurrency(self, workflow)
@@ -110,7 +112,7 @@ class WorkflowTests(unittest.TestCase):
         ids = [s.get("id") for s in WORKFLOW["jobs"]["autofix"]["steps"]]
         self.assertLess(ids.index("flag"), ids.index("push"))
         self.assertIn("steps.flag.outputs.flagged == '1'", step("autofix", "push")["if"])
-        self.assertNotIn('--add-label "pro-review"', step("autofix", "flag")["run"])
+        self.assertNotIn(f'--add-label "{HANDOFF_LABEL}"', step("autofix", "flag")["run"])
 
     def test_ci_runs_real_block_tests(self):
         self.assertIn("python3 -m unittest", (ROOT / ".github/workflows/ci.yml").read_text())
@@ -188,7 +190,7 @@ class WorkflowTests(unittest.TestCase):
                         TRIAGE_NUMBER=producer["number"],
                         TRIAGE_TRIGGER_SHA=producer["trigger_sha"],
                     ))
-                    self.assert_queued(harness)
+                    self.assert_handed_to_person(harness)
 
     def test_triage_rejects_changed_or_forged_bot_identity(self):
         for bot, other in (("dependabot", "startupbros-autopilot"),
@@ -463,9 +465,9 @@ class WorkflowTests(unittest.TestCase):
                     TRIAGE_TRIGGER_SHA=producer["trigger_sha"],
                 ))
                 if expected == "review_held":
-                    self.assert_queued(harness)
+                    self.assert_handed_to_person(harness)
                 else:
-                    self.assertFalse(any("pro-review" in call for call in harness.calls()))
+                    self.assertFalse(any(HANDOFF_LABEL in call for call in harness.calls()))
 
     def test_only_skipped_or_neutral_inventory_reconciles_to_review_held_not_a_forever_hold(self):
         # A fully terminal inventory (nothing pending, nothing owed) with
@@ -493,7 +495,7 @@ class WorkflowTests(unittest.TestCase):
                     TRIAGE_TRIGGER_SHA=producer["trigger_sha"],
                 ))
                 self.assertFalse(any(call[:3] == ["gh", "pr", "merge"] for call in harness.calls()))
-                self.assert_queued(harness)
+                self.assert_handed_to_person(harness)
 
     def test_harmless_late_label_change_does_not_abandon_triage(self):
         harness = self.harness(
@@ -546,7 +548,7 @@ class WorkflowTests(unittest.TestCase):
                     TRIAGE_TRIGGER_SHA=producer["trigger_sha"],
                 ))
                 self.assertIn("sibling CI is unresolved", harness.summary.read_text())
-                self.assertFalse(any("pro-review" in c for c in harness.calls()))
+                self.assertFalse(any(HANDOFF_LABEL in c for c in harness.calls()))
                 self.assertFalse(any(c[:3] == ["gh", "pr", "merge"] for c in harness.calls()))
 
     def test_success_then_unresolved_does_not_block_same_head_failure_autofix(self):
@@ -563,7 +565,7 @@ class WorkflowTests(unittest.TestCase):
             TRIAGE_NUMBER=producer["number"],
             TRIAGE_TRIGGER_SHA=producer["trigger_sha"],
         ))
-        self.assertFalse(any("pro-review" in c for c in harness.calls()))
+        self.assertFalse(any(HANDOFF_LABEL in c for c in harness.calls()))
 
         self.success(harness.run("autofix", "pre"))
         self.assertEqual(harness.outputs()["outcome"], "admitted")
@@ -582,7 +584,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(producer["outcome"], "ci_unresolved")
         self.success(self.handoff(harness, TRIAGE_OUTCOME=producer["outcome"]))
         self.assertIn("sibling CI is unresolved", harness.summary.read_text())
-        self.assertFalse(any("pro-review" in c for c in harness.calls()))
+        self.assertFalse(any(HANDOFF_LABEL in c for c in harness.calls()))
         self.assertFalse(any(c[:3] == ["gh", "pr", "merge"] for c in harness.calls()))
 
     def test_empty_run_inventory_is_never_treated_as_all_green(self):
@@ -608,13 +610,14 @@ class WorkflowTests(unittest.TestCase):
             TRIAGE_TRIGGER_SHA=producer["trigger_sha"],
         ))
         self.assertFalse(any(c[:3] == ["gh", "pr", "merge"] for c in harness.calls()))
-        self.assert_queued(harness)
+        self.assert_handed_to_person(harness)
 
     def test_triage_stops_if_ownership_or_head_changes_before_mutation(self):
         cases = (
             ({"headRefOid": NEW_SHA}, "stale_rejected"),
             ({"labels": [{"name": "claimed"}]}, "existing_owner"),
             ({"labels": [{"name": "skip-pro-review"}]}, "existing_owner"),
+            ({"labels": [{"name": HANDOFF_LABEL}]}, "existing_owner"),
             ({"labels": [{"name": "pro-review"}]}, "existing_owner"),
             ({"labels": [{"name": "loop-run"}]}, "existing_owner"),
             ({"assignees": [{"login": "operator"}]}, "existing_owner"),
@@ -647,7 +650,7 @@ class WorkflowTests(unittest.TestCase):
                 self.success(self.red_handoff(harness, outcome,
                                               AUTOFIX_RESULT="failure" if codex.returncode else "success",
                                               AUTOFIX_NUMBER=pre["number"], AUTOFIX_TRIGGER_SHA=pre["trigger_sha"]))
-                self.assert_queued(harness)
+                self.assert_handed_to_person(harness)
 
     def test_autofix_gate_and_handoff_route_the_same_failure_like_conclusions(self):
         expr = WORKFLOW["jobs"]["autofix"]["if"]
@@ -659,7 +662,7 @@ class WorkflowTests(unittest.TestCase):
             with self.subTest(conclusion=conclusion):
                 harness = self.harness()
                 self.success(self.red_handoff(harness, "no_changes", CI_CONCLUSION=conclusion))
-                self.assert_queued(harness)
+                self.assert_handed_to_person(harness)
 
     # Round 3 found skipped/neutral unhandled, round 4 found cancelled
     # unhandled, round 5 found stale unhandled. GitHub can add conclusion
@@ -695,7 +698,7 @@ class WorkflowTests(unittest.TestCase):
             TRIAGE_OUTCOME=producer["outcome"], TRIAGE_NUMBER=producer["number"],
             TRIAGE_TRIGGER_SHA=producer["trigger_sha"],
         ))
-        self.assert_queued(harness)
+        self.assert_handed_to_person(harness)
 
     def test_non_success_trigger_never_reaches_green_safe_or_merges(self):
         # Inventory looks fully green (e.g. a superseding rerun already
@@ -947,7 +950,7 @@ class WorkflowTests(unittest.TestCase):
                     TRIAGE_OUTCOME=producer["outcome"], TRIAGE_NUMBER=producer["number"],
                     TRIAGE_TRIGGER_SHA=producer["trigger_sha"],
                 ))
-                self.assert_queued(harness)
+                self.assert_handed_to_person(harness)
 
     def test_non_success_sibling_with_a_still_pending_run_stays_deferred(self):
         # A genuinely pending (uncompleted) sibling still owes a real future
@@ -973,7 +976,7 @@ class WorkflowTests(unittest.TestCase):
         # terminal too, but unlike cancelled/stale/unknown it owns a
         # SEPARATE event that routes to autofix, a genuine repair attempt.
         # Handing off to review now would race that attempt and could starve
-        # it (admission treats an existing pro-review label as another
+        # it (admission treats an existing handoff label as another
         # owner). This must stay ci_unresolved, not review_held.
         harness = self.harness(
             prs=[trusted_pr(title="chore(deps): bump pkg from 1.0.0 to 1.0.1")],
@@ -996,7 +999,7 @@ class WorkflowTests(unittest.TestCase):
         # real future event (that failed attempt's own serialized callback)
         # is queued behind this invocation and will call autofix. Routing
         # this to review_held instead of ci_unresolved would let handoff
-        # apply pro-review, and admission treats an existing pro-review
+        # apply its label, and admission treats an existing handoff
         # label as another owner — starving the queued repair attempt and
         # breaking repair-before-review ordering.
         harness = self.harness(
@@ -1017,7 +1020,7 @@ class WorkflowTests(unittest.TestCase):
             TRIAGE_OUTCOME=outputs["outcome"], TRIAGE_NUMBER=outputs["number"],
             TRIAGE_TRIGGER_SHA=outputs["trigger_sha"],
         ))
-        self.assertFalse(any(c[:3] == ["gh", "pr", "edit"] and "pro-review" in c for c in harness.calls()))
+        self.assertFalse(any(c[:3] == ["gh", "pr", "edit"] and HANDOFF_LABEL in c for c in harness.calls()))
 
     def test_directly_observed_newer_pending_attempt_stays_ci_unresolved(self):
         # Round-13 P2 (FINDING B): this invocation was triggered by a
@@ -1029,8 +1032,8 @@ class WorkflowTests(unittest.TestCase):
         # run_number), so trigger_lagging correctly blocks green. Unlike
         # the failed-attempt sibling case, this directly observed PENDING
         # attempt owes its OWN eventual completion — routing this to
-        # review_held would let handoff apply pro-review, and admission
-        # treats an existing pro-review label as another owner, starving
+        # review_held would let handoff apply its label, and admission
+        # treats an existing handoff label as another owner, starving
         # the pending attempt's eventual failure of its autofix turn.
         harness = self.harness(
             prs=[trusted_pr(title="chore(deps): bump pkg from 1.0.0 to 1.0.1")],
@@ -1053,13 +1056,13 @@ class WorkflowTests(unittest.TestCase):
             TRIAGE_OUTCOME=outputs["outcome"], TRIAGE_NUMBER=outputs["number"],
             TRIAGE_TRIGGER_SHA=outputs["trigger_sha"],
         ))
-        self.assertFalse(any(c[:3] == ["gh", "pr", "edit"] and "pro-review" in c for c in harness.calls()))
+        self.assertFalse(any(c[:3] == ["gh", "pr", "edit"] and HANDOFF_LABEL in c for c in harness.calls()))
 
     def test_forced_termination_with_bound_metadata_falls_back_to_failed_execution(self):
         harness = self.harness()
         self.success(self.red_handoff(harness, "", AUTOFIX_RESULT="failure",
                                       AUTOFIX_NUMBER="21", AUTOFIX_TRIGGER_SHA=OLD_SHA))
-        self.assert_queued(harness)
+        self.assert_handed_to_person(harness)
         self.assertIn("failed_execution", harness.summary.read_text())
 
     def test_forced_termination_without_bound_metadata_still_fails_closed(self):
@@ -1115,7 +1118,7 @@ class WorkflowTests(unittest.TestCase):
         before = self.mutation_calls(harness)
         self.success(self.red_handoff(harness, outcome, AUTOFIX_PUSHED_SHA=push["pushed_sha"]))
         self.assertEqual(self.mutation_calls(harness), before)
-        self.assertNotIn("Handoff: queued", harness.summary.read_text())
+        self.assertNotIn(HANDED_OFF, harness.summary.read_text())
         self.assertIn("own CI completion selects the next owner", harness.summary.read_text())
 
     def test_stale_remote_head_rejects_the_push_without_mutating_git(self):
@@ -1131,7 +1134,7 @@ class WorkflowTests(unittest.TestCase):
                 harness = self.harness()
                 self.success(self.red_handoff(harness, outcome))
                 self.assertEqual(self.mutation_calls(harness), [])
-                self.assertNotIn("Handoff: queued", harness.summary.read_text())
+                self.assertNotIn(HANDED_OFF, harness.summary.read_text())
 
     def test_triage_stale_rejected_outcome_skips_handoff_without_mutation(self):
         # The reconcile-set counterpart of the case above: a stale
@@ -1148,14 +1151,14 @@ class WorkflowTests(unittest.TestCase):
             TRIAGE_OUTCOME="stale_rejected", TRIAGE_NUMBER="21", TRIAGE_TRIGGER_SHA=OLD_SHA,
         ))
         self.assertEqual(self.mutation_calls(harness), [])
-        self.assertNotIn("Handoff: queued", harness.summary.read_text())
+        self.assertNotIn(HANDED_OFF, harness.summary.read_text())
 
     def test_second_terminal_refresh_catches_a_change_after_the_audit_comment(self):
         harness = self.harness(views=[trusted_pr(), trusted_pr(headRefOid=NEW_SHA)])
         self.success(self.handoff(harness))
         self.assertTrue(any(c[:3] == ["gh", "pr", "comment"] for c in harness.calls()))
-        self.assertFalse(any(c[:3] == ["gh", "pr", "edit"] and "pro-review" in c for c in harness.calls()))
-        self.assertNotIn("Handoff: queued", harness.summary.read_text())
+        self.assertFalse(any(c[:3] == ["gh", "pr", "edit"] and HANDOFF_LABEL in c for c in harness.calls()))
+        self.assertNotIn(HANDED_OFF, harness.summary.read_text())
 
     def test_guard_rejects_real_renames_from_and_into_protected_paths(self):
         protected_targets = ("package.json", "pnpm-lock.yaml", ".github/workflows/ci.yml")
@@ -1204,7 +1207,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn("package.json", committed)
 
     def test_publish_hold_rechecks_ownership_and_fails_on_label_error(self):
-        for changes in ({"headRefOid": NEW_SHA}, {"labels": [{"name": "pro-review"}]},
+        for changes in ({"headRefOid": NEW_SHA}, {"labels": [{"name": HANDOFF_LABEL}]},
+                        {"labels": [{"name": "pro-review"}]},
                         {"assignees": [{"login": "operator"}]},
                         {"baseRefName": "develop"}, {"headRefName": "changed"}):
             harness = self.harness(views=[trusted_pr(**changes)])
@@ -1360,7 +1364,7 @@ class WorkflowTests(unittest.TestCase):
         harness.config.write_text(json.dumps(config))
         self.success(self.red_handoff(harness, "already_repaired", AUTOFIX_NUMBER=second_pre["number"],
                                       AUTOFIX_TRIGGER_SHA=second_pre["trigger_sha"]))
-        self.assert_queued(harness)
+        self.assert_handed_to_person(harness)
 
     def test_all_trusted_bot_login_forms_are_admitted(self):
         for login in ("app/dependabot", "dependabot[bot]", "app/startupbros-autopilot", "startupbros-autopilot[bot]"):
@@ -1405,7 +1409,7 @@ class WorkflowTests(unittest.TestCase):
                 harness = self.harness(views=[trusted_pr(reviewRequests=review_requests)])
                 self.success(self.handoff(harness))
                 self.assertEqual(self.mutation_calls(harness), [])
-                self.assertNotIn("Handoff: queued", harness.summary.read_text())
+                self.assertNotIn(HANDED_OFF, harness.summary.read_text())
             with self.subTest(review_requests=review_requests, refresh="final"):
                 harness = self.harness(views=[
                     trusted_pr(),
@@ -1414,10 +1418,10 @@ class WorkflowTests(unittest.TestCase):
                 self.success(self.handoff(harness))
                 self.assertTrue(any(c[:3] == ["gh", "pr", "comment"] for c in harness.calls()))
                 self.assertFalse(any(
-                    c[:3] == ["gh", "pr", "edit"] and "pro-review" in c
+                    c[:3] == ["gh", "pr", "edit"] and HANDOFF_LABEL in c
                     for c in harness.calls()
                 ))
-                self.assertNotIn("Handoff: queued", harness.summary.read_text())
+                self.assertNotIn(HANDED_OFF, harness.summary.read_text())
 
     def test_both_producers_reject_untrusted_and_owned_targets(self):
         cases = [
@@ -1426,7 +1430,7 @@ class WorkflowTests(unittest.TestCase):
             {"isCrossRepository": True}, {"baseRefName": "develop"},
             {"headRefName": "changed"}, {"isDraft": True},
             {"assignees": [{"login": "operator"}]},
-        ] + [{"labels": [{"name": name}]} for name in ("claimed", "loop-run", "pro-review", "skip-pro-review")]
+        ] + [{"labels": [{"name": name}]} for name in (HANDOFF_LABEL, "claimed", "loop-run", "pro-review", "skip-pro-review")]
         for job, step_id in (("autofix", "pre"), ("triage", "triage")):
             for changes in cases:
                 with self.subTest(job=job, changes=changes):
@@ -1462,7 +1466,7 @@ class WorkflowTests(unittest.TestCase):
             views=[trusted_pr()],
         )
         self.success(self.handoff(harness))
-        self.assert_queued(harness)
+        self.assert_handed_to_person(harness)
 
     def test_cross_repository_only_target_is_still_rejected_by_the_new_filter(self):
         # The fork filter narrows the candidate set; it must never become a
@@ -1479,7 +1483,7 @@ class WorkflowTests(unittest.TestCase):
         harness = self.harness(prs=[xrepo_pr])
         self.success(self.handoff(harness))
         self.assertEqual(self.mutation_calls(harness), [])
-        self.assertNotIn("Handoff: queued", harness.summary.read_text())
+        self.assertNotIn(HANDED_OFF, harness.summary.read_text())
 
     def test_more_than_30_fork_collisions_still_resolve_the_legitimate_pr(self):
         # Round-12 P1: round-11's fix filtered client-side on the output of
@@ -1508,7 +1512,7 @@ class WorkflowTests(unittest.TestCase):
 
         harness = self.harness(prs=fork_prs + [legit_pr], views=[trusted_pr()])
         self.success(self.handoff(harness))
-        self.assert_queued(harness)
+        self.assert_handed_to_person(harness)
 
     def test_fork_run_with_matching_head_sha_is_rejected_before_codex_or_credentials(self):
         # Round-12 P0: a fork can push the IDENTICAL dependency-bump commit
@@ -1541,7 +1545,7 @@ class WorkflowTests(unittest.TestCase):
                 self.assertNotEqual(harness.outputs()["outcome"], "stale_rejected")
         harness = self.harness(views=[trusted_pr()])
         self.success(self.handoff(harness))
-        self.assert_queued(harness)
+        self.assert_handed_to_person(harness)
 
     def test_admission_fails_closed_when_run_repository_or_branch_cannot_be_confirmed(self):
         # This is a privileged-action gate: uncertainty must block. An
@@ -1587,7 +1591,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(producer["outcome"], "ci_unresolved")
         self.success(self.handoff(harness, TRIAGE_OUTCOME=producer["outcome"]))
         self.assertFalse(any(c[:3] == ["gh", "pr", "merge"] for c in harness.calls()))
-        self.assertFalse(any("pro-review" in c for c in harness.calls()))
+        self.assertFalse(any(HANDOFF_LABEL in c for c in harness.calls()))
 
     def test_producers_fail_closed_on_unavailable_provenance(self):
         for job, step_id in (("autofix", "pre"), ("triage", "triage")):
@@ -1642,7 +1646,7 @@ class WorkflowTests(unittest.TestCase):
         producer = harness.outputs()
         self.success(self.handoff(harness, TRIAGE_OUTCOME=producer["outcome"],
                                   TRIAGE_NUMBER=producer["number"], TRIAGE_TRIGGER_SHA=producer["trigger_sha"]))
-        self.assert_queued(harness)
+        self.assert_handed_to_person(harness)
 
     def test_safe_green_remains_in_its_existing_queue(self):
         harness = self.harness(prs=[trusted_pr(title="chore(deps): bump pkg from 1.0.0 to 1.0.1")])
@@ -1650,7 +1654,7 @@ class WorkflowTests(unittest.TestCase):
         producer = harness.outputs()
         self.assertEqual(producer["outcome"], "green_safe")
         self.success(self.handoff(harness, TRIAGE_OUTCOME=producer["outcome"]))
-        self.assertFalse(any("pro-review" in c for c in harness.calls()))
+        self.assertFalse(any(HANDOFF_LABEL in c for c in harness.calls()))
 
     def test_green_api_failure_is_never_treated_as_green(self):
         harness = self.harness(fail_commands=["gh api"])
@@ -1664,7 +1668,7 @@ class WorkflowTests(unittest.TestCase):
             with self.subTest(outcome=outcome):
                 harness = self.harness()
                 self.success(self.red_handoff(harness, outcome, AUTOFIX_RESULT=status))
-                self.assert_queued(harness)
+                self.assert_handed_to_person(harness)
                 self.assertIn(outcome, harness.summary.read_text())
 
     def test_unchanged_red_outcome_with_all_siblings_settled_still_reaches_an_owner(self):
@@ -1678,12 +1682,32 @@ class WorkflowTests(unittest.TestCase):
             {"workflow_id": 2, "run_number": 4, "conclusion": "success"},
         ]})
         self.success(self.red_handoff(harness, "no_changes", AUTOFIX_RESULT="success"))
-        self.assert_queued(harness)
+        self.assert_handed_to_person(harness)
+
+    def test_handoff_tells_a_person_that_nothing_else_will_act(self):
+        # shared-workflows#58: the handoff used to name a review daemon that
+        # had been retired, so a stuck PR waited for nobody while the run
+        # looked fine.
+        harness = self.harness()
+        result = self.handoff(harness)
+        self.success(result)
+        self.assert_handed_to_person(harness)
+        comments = [c for c in harness.calls() if c[:3] == ["gh", "pr", "comment"]]
+        self.assertEqual(len(comments), 1, harness.calls())
+        body = comments[0][comments[0].index("--body") + 1]
+        self.assertIn(f"needs a person at `{OLD_SHA}`", body)
+        self.assertIn("nothing else will pick this up", body)
+        self.assertIn(f"remove the `{HANDOFF_LABEL}` label", body)
+        self.assertIn(f"Source CI: {RUN['url']}", body)
+        self.assertIn("::warning::", result.stdout)
+        script = step("handoff", "handoff")["run"]
+        self.assertNotIn("daemon", body + script)
+        self.assertNotIn('--add-label "pro-review"', script)
 
     def test_two_failing_siblings_w1_defers_and_w2_gets_its_repair_turn(self):
         # Round-14 P1: two watched workflows (W1, W2) both fail on the same
         # head. W1's callback runs first, produces no_changes, and must
-        # defer — not claim pro-review ownership — while W2 (workflow_id 2,
+        # defer — not hand the PR to a person — while W2 (workflow_id 2,
         # a distinct watched workflow still in the repair set) has not yet
         # had its own serialized repair turn.
         harness = self.harness(
@@ -1694,9 +1718,9 @@ class WorkflowTests(unittest.TestCase):
             ]},
         )
         self.success(self.red_handoff(harness, "no_changes", AUTOFIX_RESULT="success"))
-        self.assertFalse(any(c[:3] == ["gh", "pr", "edit"] and "pro-review" in c for c in harness.calls()))
+        self.assertFalse(any(c[:3] == ["gh", "pr", "edit"] and HANDOFF_LABEL in c for c in harness.calls()))
         self.assertIn("Handoff: skipped", harness.summary.read_text())
-        self.assertNotIn("Handoff: queued", harness.summary.read_text())
+        self.assertNotIn(HANDED_OFF, harness.summary.read_text())
         # W2's own subsequent serialized callback: with no owner label
         # applied by W1, it still reaches admission and gets its repair
         # turn (Codex would run next).
@@ -1716,7 +1740,7 @@ class WorkflowTests(unittest.TestCase):
         result = self.red_handoff(harness, "successful_push", AUTOFIX_PUSHED_SHA=NEW_SHA)
         self.success(result)
         self.assertEqual(self.mutation_calls(harness), [])
-        self.assertNotIn("Handoff: queued", harness.summary.read_text())
+        self.assertNotIn(HANDED_OFF, harness.summary.read_text())
 
     def test_successful_push_does_not_invoke_the_new_sibling_reconciliation(self):
         # Round-14 P1 only touches the UNCHANGED red outcomes (no push);
@@ -1747,7 +1771,7 @@ class WorkflowTests(unittest.TestCase):
             {"isCrossRepository": True}, {"baseRefName": "develop"},
             {"state": "CLOSED"}, {"headRefOid": NEW_SHA}, {"isDraft": True},
             {"assignees": [{"login": "operator"}]},
-        ] + [{"labels": [{"name": name}]} for name in ("pro-review", "skip-pro-review", "claimed", "loop-run")]
+        ] + [{"labels": [{"name": name}]} for name in (HANDOFF_LABEL, "pro-review", "skip-pro-review", "claimed", "loop-run")]
         for changes in cases:
             with self.subTest(changes=changes):
                 harness = self.harness(prs=[trusted_pr(**changes)])
@@ -1778,7 +1802,7 @@ class WorkflowTests(unittest.TestCase):
         harness = self.harness(comment_pages=[[trusted], [{"body": "unrelated"}]])
         self.success(self.handoff(harness))
         self.assertFalse(any(c[:3] == ["gh", "pr", "comment"] for c in harness.calls()))
-        self.assert_queued(harness)
+        self.assert_handed_to_person(harness)
 
     def assert_spoofed_marker_is_replaced(self, author):
         marker = f"<!-- dependency-autopilot-handoff:{OLD_SHA} -->"
@@ -1787,7 +1811,7 @@ class WorkflowTests(unittest.TestCase):
         comments = [c for c in harness.calls() if c[:3] == ["gh", "pr", "comment"]]
         self.assertEqual(len(comments), 1, harness.calls())
         self.assertIn(marker, comments[0][-1])
-        self.assert_queued(harness)
+        self.assert_handed_to_person(harness)
 
     def test_human_spoofed_marker_does_not_suppress_trusted_audit_comment(self):
         self.assert_spoofed_marker_is_replaced({"type": "User", "login": "operator"})
@@ -1805,7 +1829,7 @@ class WorkflowTests(unittest.TestCase):
             with self.subTest(failed=failed):
                 harness = self.harness(fail_commands=[failed])
                 self.assertNotEqual(self.handoff(harness).returncode, 0)
-                self.assertNotIn("Handoff: queued", harness.summary.read_text())
+                self.assertNotIn(HANDED_OFF, harness.summary.read_text())
                 self.assertFalse(any(c[:3] == ["gh", "pr", "merge"] for c in harness.calls()))
 
 

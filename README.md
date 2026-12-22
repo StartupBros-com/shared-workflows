@@ -52,7 +52,7 @@ Dependabot / Renovate PR -> CI completes
       merge when caller selects automerge)
     all accepted + held, OR a fully terminal inventory with zero genuine
       successes (nothing pending, nothing still owed a repair attempt) ->
-      existing pro-review daemon; a terminal but all-bad inventory is never
+      a person (`autopilot:needs-human`); a terminal but all-bad inventory is never
       stuck waiting on an event that already happened
 ```
 
@@ -234,22 +234,22 @@ job for a fork's event.
     2. A producer invocation dies before establishing ownership — e.g.
        autofix's own job is killed mid-run (lost runner, host outage) after
        Codex starts but before it labels the PR or hands off, or triage's
-       job dies before applying `pro-review`/`autopilot:review`. No label
+       job dies before applying `autopilot:needs-human`/`autopilot:review`. No label
        was ever written, so there is no visible owner, and no further
        completion event exists to retrigger reconciliation for that head.
 
     Closing both needs a caller-side scheduled sweep: a periodic workflow
     that lists open dependency-bot PRs carrying `autopilot:review` (or no
-    autopilot label at all) without `pro-review`/`skip-pro-review`/`claimed`/
-    `loop-run`, checks each one's *actual current* CI state directly via the
+    autopilot label at all) without `autopilot:needs-human`/`pro-review`/
+    `skip-pro-review`/`claimed`/`loop-run`, checks each one's *actual current* CI state directly via the
     Checks/Runs API rather than waiting on another `workflow_run` event, and
     re-invokes reconciliation (or opens review directly) for any that are
     stuck. This workflow does not reimplement that sweep — it fails closed
     by holding the PR under conservative review, not by inventing its own
     deadline for a completion that already fired or a producer that never
     got the chance to.
-- **Review held:** only an all-green risk hold is eligible for the existing
-  `pro-review` intake after fresh checks. A triggering conclusion is success
+- **Review held:** only an all-green risk hold is handed to a person after fresh
+  checks. A triggering conclusion is success
   evidence only when it is literally `success`, `skipped`, or `neutral` — a
   closed three-value allowlist, not an open list of "bad" values to catch.
   Every other conclusion (`cancelled`, `stale`, or any value GitHub adds
@@ -300,8 +300,8 @@ job for a fork's event.
   this one in the FIFO `queue: max` concurrency group, or has already run and
   already established an owner.
 - **Existing owner / stale or rejected target:** no handoff. Drafts, human
-  assignees, pending User or Team review requests, and `pro-review`,
-  `skip-pro-review`, `claimed`, or `loop-run` labels prevent a second writer from
+  assignees, pending User or Team review requests, and `autopilot:needs-human`,
+  `pro-review`, `skip-pro-review`, `claimed`, or `loop-run` labels prevent a second writer from
   being admitted. A changed head is not silently substituted for the head the
   producer handled.
 - **Fork-branch collision (same-repository filtering):** `gh pr list --head
@@ -320,24 +320,30 @@ job for a fork's event.
   existing trigger-currency predicate guard), enforced by
   `tests/test_dependency_autopilot.py`.
 
-A newly requested handoff records the source CI, producer outcome, and expected
-head in one SHA-keyed PR comment, then applies `pro-review`. Only a marker authored
+A new handoff records the source CI, producer outcome, and expected head in one
+SHA-keyed PR comment, then applies `autopilot:needs-human`. Only a marker authored
 by `github-actions[bot]` with REST user type `Bot` is authoritative; human and
 other-bot lookalikes do not suppress the workflow-owned comment. Repeated events
 do not repeat the handoff. Existing label metadata is not overwritten. API
-failures are visible as failed jobs, not reported as successful queue events.
+failures are visible as failed jobs, not reported as a finished handoff.
 
-The **existing pro-review daemon** owns the next review/repair action. It consumes
-`pro-review`, binds decisions to a PR/head, and may repair confirmed findings. It
-**never merges**; final disposition remains with the existing author/merge
-workflow and its policies. This integration does not grant merge authority,
-apply `loop-ok`, change service configuration, rotate credentials, or enable
-all-PR review mode.
+**A person owns the next step.** The autopilot does nothing more with a PR that
+carries `autopilot:needs-human`, and no service watches for the label: someone, or
+an agent session they start, merges, fixes or closes the PR. Removing the label gives
+the PR back to the autopilot when CI next finishes. To list what is waiting:
+
+```bash
+gh search prs --owner StartupBros-com --state open --label autopilot:needs-human
+```
+
+`pro-review` is the label this one replaced. The review daemon that read it was
+retired on 2026-12-21, so the autopilot no longer applies it, but still treats a PR
+that carries it as owned.
 
 A persistent GitHub label is not an atomic SHA lease. The workflow rechecks head
 and ownership before mutation and skips explicit active owners; a new owner or
-push can still arrive between API calls. The consumer must independently bind
-its effects to its current head. Ownership not represented in PR metadata is not
+push can still arrive between API calls, so check the head before acting on a
+handoff. Ownership not represented in PR metadata is not
 visible to this producer.
 
 ### Verification
@@ -362,9 +368,6 @@ actual workflow shell blocks, with GitHub, Git, and Codex replaced only at the
 external CLI boundary. Producer-to-handoff cases pass actual step outputs into
 the next block; they do not copy the classifier into a new implementation.
 
-These tests prove routing and failure behavior, not live review completion. A
-bounded live check must record the real caller run, PR/head, queue event, and
-consumer result. `pro-review` being present, a unit being `active`, or an absence
-of new PRs is not proof that a review ran. Check the daemon journal for actual
-processing or a concrete deferral (for example runtime/plugin version skew), and
-never record a queued or deferred request as delivered.
+These tests prove routing and failure behavior, not that anyone acted. A bounded
+live check must record the real caller run, the PR and head, and the label and
+comment on that PR.
