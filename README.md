@@ -61,8 +61,7 @@ Its workflow-level `queue: max` retains up to 100 pending runs and starts them F
 by when they enter the queue, instead of allowing a late stale event to replace a
 pending current-head run. The handoff waits for both producer jobs to finish;
 labeling at red-path admission would race the repair worker. It covers held green
-PRs as well as unresolved red PRs without adding another reviewer or enrolling
-each repository in a new queue.
+PRs as well as unresolved red PRs.
 
 ### Existing callers
 
@@ -161,14 +160,13 @@ job for a fork's event.
 
 ### Outcomes and ownership
 
-- **Safe green:** retains the existing `autopilot:ready` queue. It does not gain an
-  expensive Pro review merely because this integration exists. `mode: automerge`
-  retains the existing merge path, bound to the classified head SHA.
+- **Safe green:** retains the existing `autopilot:ready` queue and is not handed
+  to a person. `mode: automerge` retains the existing merge path, bound to the classified head SHA.
 - **CI unresolved:** retains the conservative `autopilot:review` hold but does not
-  request Pro review. `unresolved` means a real future event is still owed for
+  hand the PR to a person. `unresolved` means a real future event is still owed for
   this head: a run with no conclusion yet, or a run whose conclusion is itself
   in the repair set (that workflow's own completion still owes a genuine
-  repair attempt, and handing off to review now would race it). This requires
+  repair attempt, and handing off now would race it). This requires
   the caller's `workflows:` list to include every PR-triggered CI workflow.
   Every other terminal conclusion — cancelled, stale, or any future value —
   owes nothing further and does not keep the hold waiting forever: once
@@ -188,7 +186,7 @@ job for a fork's event.
   source matters because a success-triggered invocation can observe, via its
   own re-read, that the same run is now on a newer *failed*, or still
   *pending*, attempt: the inventory alone would still show the stale success
-  and reconcile to `review_held`, handing off to Pro review before that
+  and reconcile to `review_held`, handing off before that
   attempt's own serialized callback gets to run autofix (for a failed
   attempt) or completes at all (for a pending one) — the directly observed
   live state is real, queued-but-not-yet-run repair work or a run still in
@@ -243,7 +241,7 @@ job for a fork's event.
     autopilot label at all) without `autopilot:needs-human`/`pro-review`/
     `skip-pro-review`/`claimed`/`loop-run`, checks each one's *actual current* CI state directly via the
     Checks/Runs API rather than waiting on another `workflow_run` event, and
-    re-invokes reconciliation (or opens review directly) for any that are
+    re-invokes reconciliation (or hands the PR to a person directly) for any that are
     stuck. This workflow does not reimplement that sweep — it fails closed
     by holding the PR under conservative review, not by inventing its own
     deadline for a completion that already fired or a producer that never
@@ -267,14 +265,14 @@ job for a fork's event.
 - **Already repaired:** a PR that already carries `autopilot:autofixed` has had
   its one repair attempt. A second red completion on that PR does not start a
   second repair; auto-fix admission refuses it and reconciles straight to the
-  terminal handoff so the still-red head goes to review instead of looping.
+  terminal handoff so the still-red head goes to a person instead of looping.
 - **No changes:** distinct from execution failure; it does not mean the CI failure
   was repaired.
 - **Unavailable credentials:** the optional repair cannot run, but the unchanged
   trusted PR may still be handed off using the caller's `GITHUB_TOKEN`.
 - **Failed execution:** a nonzero Codex exit fails the producer rather than being
-  reported as a successful no-op. The terminal handoff can still queue the
-  independently revalidated, unchanged PR. Missing provenance fails closed. A
+  reported as a successful no-op. The terminal handoff can still hand
+  over the independently revalidated, unchanged PR. Missing provenance fails closed. A
   forced job termination (job-level timeout, lost runner) that leaves the
   outcome output empty is also inferred as failed execution, but only when the
   job itself reports `failure` and had already bound a PR number and trigger
@@ -320,17 +318,18 @@ job for a fork's event.
   existing trigger-currency predicate guard), enforced by
   `tests/test_dependency_autopilot.py`.
 
-A new handoff records the source CI, producer outcome, and expected head in one
-SHA-keyed PR comment, then applies `autopilot:needs-human`. Only a marker authored
+A new handoff applies `autopilot:needs-human`, then records the source CI, producer
+outcome, and expected head in one SHA-keyed PR comment. Only a marker authored
 by `github-actions[bot]` with REST user type `Bot` is authoritative; human and
 other-bot lookalikes do not suppress the workflow-owned comment. Repeated events
 do not repeat the handoff. Existing label metadata is not overwritten. API
 failures are visible as failed jobs, not reported as a finished handoff.
 
 **A person owns the next step.** The autopilot does nothing more with a PR that
-carries `autopilot:needs-human`, and no service watches for the label: someone, or
-an agent session they start, merges, fixes or closes the PR. Removing the label gives
-the PR back to the autopilot when CI next finishes. To list what is waiting:
+carries `autopilot:needs-human`, and nothing watches for the label or sends an alert:
+someone, or an agent session they start, finds the PR in the list below and merges,
+fixes or closes it. Removing the label is not a retry: a PR that was already
+repaired once, or is held for its risk, is handed over again. To list what is waiting:
 
 ```bash
 gh search prs --owner StartupBros-com --state open --label autopilot:needs-human

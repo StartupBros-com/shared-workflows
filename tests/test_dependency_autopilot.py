@@ -1153,10 +1153,12 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.mutation_calls(harness), [])
         self.assertNotIn(HANDED_OFF, harness.summary.read_text())
 
-    def test_second_terminal_refresh_catches_a_change_after_the_audit_comment(self):
+    def test_second_terminal_refresh_catches_a_change_before_the_label(self):
+        # The comment says the autopilot has stopped here, so a handoff that
+        # never applies the label must not post it.
         harness = self.harness(views=[trusted_pr(), trusted_pr(headRefOid=NEW_SHA)])
         self.success(self.handoff(harness))
-        self.assertTrue(any(c[:3] == ["gh", "pr", "comment"] for c in harness.calls()))
+        self.assertFalse(any(c[:3] == ["gh", "pr", "comment"] for c in harness.calls()))
         self.assertFalse(any(c[:3] == ["gh", "pr", "edit"] and HANDOFF_LABEL in c for c in harness.calls()))
         self.assertNotIn(HANDED_OFF, harness.summary.read_text())
 
@@ -1416,7 +1418,7 @@ class WorkflowTests(unittest.TestCase):
                     trusted_pr(reviewRequests=review_requests),
                 ])
                 self.success(self.handoff(harness))
-                self.assertTrue(any(c[:3] == ["gh", "pr", "comment"] for c in harness.calls()))
+                self.assertFalse(any(c[:3] == ["gh", "pr", "comment"] for c in harness.calls()))
                 self.assertFalse(any(
                     c[:3] == ["gh", "pr", "edit"] and HANDOFF_LABEL in c
                     for c in harness.calls()
@@ -1697,7 +1699,7 @@ class WorkflowTests(unittest.TestCase):
         body = comments[0][comments[0].index("--body") + 1]
         self.assertIn(f"needs a person at `{OLD_SHA}`", body)
         self.assertIn("nothing else will pick this up", body)
-        self.assertIn(f"remove the `{HANDOFF_LABEL}` label", body)
+        self.assertIn(f"leaves this PR alone while it carries `{HANDOFF_LABEL}`", body)
         self.assertIn(f"Source CI: {RUN['url']}", body)
         self.assertIn("::warning::", result.stdout)
         script = step("handoff", "handoff")["run"]
@@ -1831,6 +1833,8 @@ class WorkflowTests(unittest.TestCase):
                 self.assertNotEqual(self.handoff(harness).returncode, 0)
                 self.assertNotIn(HANDED_OFF, harness.summary.read_text())
                 self.assertFalse(any(c[:3] == ["gh", "pr", "merge"] for c in harness.calls()))
+                if failed == "gh pr edit":
+                    self.assertFalse(any(c[:3] == ["gh", "pr", "comment"] for c in harness.calls()))
 
 
 if __name__ == "__main__":

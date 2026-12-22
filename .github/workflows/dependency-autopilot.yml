@@ -834,7 +834,7 @@ jobs:
           # that repaired head must not start another repair loop — it reconciles
           # straight to the terminal handoff instead (which asks a person to look).
           if jq -e 'any(.[0].labels[]?; .name == "autopilot:autofixed")' "$prs_file" >/dev/null; then
-            stop already_repaired "PR #$num already carries an AI auto-fix attempt; skipping a second repair so the still-red head goes straight to review."
+            stop already_repaired "PR #$num already carries an AI auto-fix attempt; skipping a second repair so the still-red head goes straight to a person."
           fi
           human_assignees=$(jq '[.[0].assignees[]? | select((.is_bot // false) != true)] | length' "$prs_file")
           [ "$human_assignees" = "0" ] || stop existing_owner "PR #$num has a human assignee; skipping auto-fix."
@@ -984,7 +984,7 @@ jobs:
               stop stale_rejected "stale failure: run $RUN_ID (workflow $t_wf, run $t_num attempt $t_attempt, now concludes '$t_concl') is no longer the latest run for its workflow at $pr_sha; skipping auto-fix so the current invocation for this head reconciles instead."
               ;;
             *)
-              stop currency_indeterminate "run $RUN_ID (workflow $t_wf, run $t_num attempt $t_attempt) currency could not be proven after retries; the run-list inventory has not caught up. Skipping auto-fix without running Codex — the unchanged PR still reaches terminal handoff for review."
+              stop currency_indeterminate "run $RUN_ID (workflow $t_wf, run $t_num attempt $t_attempt) currency could not be proven after retries; the run-list inventory has not caught up. Skipping auto-fix without running Codex — the unchanged PR still reaches the terminal handoff."
               ;;
           esac
 
@@ -1571,6 +1571,17 @@ jobs:
             --json number,state,author,assignees,reviewRequests,baseRefName,headRefName,headRefOid,isCrossRepository,isDraft,labels > "$fresh_file"
           if ! validate_target "$fresh_file"; then skip "$block_reason"; fi
 
+          gh label create "autopilot:needs-human" --repo "$GITHUB_REPOSITORY" \
+            --color 5319e7 --description "Autopilot: stopped here — a person merges, fixes or closes it" \
+            || gh api "repos/$GITHUB_REPOSITORY/labels/autopilot:needs-human" --silent
+          # Recheck right before the label: a new author or head may have arrived
+          # during API calls.
+          gh pr view "$num" --repo "$GITHUB_REPOSITORY" \
+            --json number,state,author,assignees,reviewRequests,baseRefName,headRefName,headRefOid,isCrossRepository,isDraft,labels > "$fresh_file"
+          if ! validate_target "$fresh_file"; then skip "$block_reason"; fi
+          gh pr edit "$num" --repo "$GITHUB_REPOSITORY" --add-label "autopilot:needs-human"
+
+          # Comment only once the label is on: it says the autopilot has stopped here.
           marker="<!-- dependency-autopilot-handoff:$expected_sha -->"
           gh api "repos/$GITHUB_REPOSITORY/issues/$num/comments?per_page=100" --paginate --slurp > "$comments_file"
           if ! jq -e --arg marker "$marker" '
@@ -1584,18 +1595,9 @@ jobs:
               "PR #$num needs a person at \`$expected_sha\`. The autopilot has stopped here and nothing else will pick this up." \
               "Producer outcome: \`$producer_outcome\`." \
               "Source CI: $run_url" \
-              "Next: merge it, fix it or close it. To give it back to the autopilot, remove the \`autopilot:needs-human\` label; it looks again when CI next finishes.")
+              "Next: merge it, fix it or close it. The autopilot leaves this PR alone while it carries \`autopilot:needs-human\`.")
             gh pr comment "$num" --repo "$GITHUB_REPOSITORY" --body "$body"
           fi
-          gh label create "autopilot:needs-human" --repo "$GITHUB_REPOSITORY" \
-            --color 5319e7 --description "Autopilot: stopped here — a person merges, fixes or closes it" \
-            || gh api "repos/$GITHUB_REPOSITORY/labels/autopilot:needs-human" --silent
-          # Recheck after the audit write as well: a new author or head may have
-          # arrived during API calls. Repeated events reuse the request above.
-          gh pr view "$num" --repo "$GITHUB_REPOSITORY" \
-            --json number,state,author,assignees,reviewRequests,baseRefName,headRefName,headRefOid,isCrossRepository,isDraft,labels > "$fresh_file"
-          if ! validate_target "$fresh_file"; then skip "$block_reason"; fi
-          gh pr edit "$num" --repo "$GITHUB_REPOSITORY" --add-label "autopilot:needs-human"
 
           handoff_status="needs a person"
           detail="PR #$num at $expected_sha is waiting for a person; nothing else will act on it"
