@@ -2,9 +2,12 @@ name: Dependency Autopilot (reusable)
 
 # Centralized dependency loop, called by a thin workflow_run stub in each repo.
 # Green PRs are classified and queued as before. Review-tier green PRs and
-# unresolved red PRs are handed to the existing pro-review daemon only after
-# their producer finishes and the PR identity, provenance, head, and ownership
-# are revalidated.
+# unresolved red PRs are handed to a person only after their producer finishes
+# and the PR identity, provenance, head, and ownership are revalidated.
+#
+# The handoff label is `autopilot:needs-human`. `pro-review` is the label it
+# replaced: the reviewer that read it was retired on 2026-12-21, and a PR that
+# still carries it is treated as owned, so it is not picked up a second time.
 
 on:
   workflow_call:
@@ -183,7 +186,7 @@ jobs:
           [ -n "$pr_sha" ] || stop stale_rejected "PR head SHA is missing; skipping."
           [ "$(jq -r '.[0].isDraft // false' "$prs_file")" = "false" ] || stop existing_owner "PR #$num is a draft; leaving it to its author."
 
-          for owner_label in pro-review skip-pro-review claimed loop-run; do
+          for owner_label in autopilot:needs-human pro-review skip-pro-review claimed loop-run; do
             if jq -e --arg label "$owner_label" 'any(.[0].labels[]?; .name == $label)' "$prs_file" >/dev/null; then
               stop existing_owner "PR #$num already carries '$owner_label'; leaving it to its current owner."
             fi
@@ -471,7 +474,7 @@ jobs:
           # completion is expected to route to autofix (a genuine repair
           # attempt) rather than back through here — handing off to review
           # now would race that attempt and could starve it (admission
-          # treats an existing pro-review label as another owner). This has
+          # treats an existing handoff label as another owner). This has
           # no time bound: a repair-set conclusion is owed for as long as it
           # stays in the repair set, full stop. A bounded (time-based)
           # version of this check was tried and reverted — it cannot tell
@@ -537,7 +540,7 @@ jobs:
           # the same concurrency group and WILL call autofix. Treat it as
           # still_owed too, so this reconciles to ci_unresolved instead of
           # review_held and does not race that queued repair attempt by
-          # handing the PR to pro-review first (round-9's ci_unresolved
+          # handing the PR to a person first (round-9's ci_unresolved
           # reservation already covers "actually observed repair-set work";
           # this only widens the accepted SOURCE of that observation).
           #
@@ -553,7 +556,7 @@ jobs:
           # behind this invocation in the same concurrency group), exactly
           # like a directly observed repair-set conclusion. Treat it the
           # same way: unresolved, not review_held, so handoff does not
-          # apply pro-review and starve that attempt's own eventual
+          # apply its label and starve that attempt's own eventual
           # completion (including a later failure) of its ordinary
           # routing. A trigger conclusion that IS a completed, non-repair
           # terminal value (success/skipped/neutral/cancelled/stale/...)
@@ -596,7 +599,7 @@ jobs:
             (.[0] | safety) == ($fresh[0] | safety)
           ' "$prs_file" >/dev/null \
             || stop stale_rejected "PR #$num changed safety identity during classification; leaving it for the current owner or next run."
-          for owner_label in pro-review skip-pro-review claimed loop-run; do
+          for owner_label in autopilot:needs-human pro-review skip-pro-review claimed loop-run; do
             if jq -e --arg label "$owner_label" 'any(.labels[]?; .name == $label)' "$fresh_file" >/dev/null; then
               stop existing_owner "PR #$num acquired '$owner_label'; leaving it to its current owner."
             fi
@@ -821,7 +824,7 @@ jobs:
           [ -n "$pr_sha" ] || stop stale_rejected "PR head SHA is missing; skipping auto-fix."
           [ "$(jq -r '.[0].isDraft // false' "$prs_file")" = "false" ] || stop existing_owner "PR #$num is a draft; leaving it to its author."
 
-          for owner_label in pro-review skip-pro-review claimed loop-run; do
+          for owner_label in autopilot:needs-human pro-review skip-pro-review claimed loop-run; do
             if jq -e --arg label "$owner_label" 'any(.[0].labels[]?; .name == $label)' "$prs_file" >/dev/null; then
               stop existing_owner "PR #$num already carries '$owner_label'; skipping auto-fix."
             fi
@@ -829,9 +832,9 @@ jobs:
           # A once-only repair guard: a PR that already carries autopilot:autofixed
           # has already had a repair attempt published. A second red completion on
           # that repaired head must not start another repair loop — it reconciles
-          # straight to the terminal handoff instead (which queues it for review).
+          # straight to the terminal handoff instead (which asks a person to look).
           if jq -e 'any(.[0].labels[]?; .name == "autopilot:autofixed")' "$prs_file" >/dev/null; then
-            stop already_repaired "PR #$num already carries an AI auto-fix attempt; skipping a second repair so the still-red head goes straight to review."
+            stop already_repaired "PR #$num already carries an AI auto-fix attempt; skipping a second repair so the still-red head goes straight to a person."
           fi
           human_assignees=$(jq '[.[0].assignees[]? | select((.is_bot // false) != true)] | length' "$prs_file")
           [ "$human_assignees" = "0" ] || stop existing_owner "PR #$num has a human assignee; skipping auto-fix."
@@ -981,7 +984,7 @@ jobs:
               stop stale_rejected "stale failure: run $RUN_ID (workflow $t_wf, run $t_num attempt $t_attempt, now concludes '$t_concl') is no longer the latest run for its workflow at $pr_sha; skipping auto-fix so the current invocation for this head reconciles instead."
               ;;
             *)
-              stop currency_indeterminate "run $RUN_ID (workflow $t_wf, run $t_num attempt $t_attempt) currency could not be proven after retries; the run-list inventory has not caught up. Skipping auto-fix without running Codex — the unchanged PR still reaches terminal handoff for review."
+              stop currency_indeterminate "run $RUN_ID (workflow $t_wf, run $t_num attempt $t_attempt) currency could not be proven after retries; the run-list inventory has not caught up. Skipping auto-fix without running Codex — the unchanged PR still reaches the terminal handoff."
               ;;
           esac
 
@@ -1137,7 +1140,7 @@ jobs:
             echo "outcome=stale_rejected" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if jq -e 'any(.labels[]?; .name | IN("pro-review", "skip-pro-review", "claimed", "loop-run")) or
+          if jq -e 'any(.labels[]?; .name | IN("autopilot:needs-human", "pro-review", "skip-pro-review", "claimed", "loop-run")) or
                     any(.assignees[]?; (.is_bot // false) != true) or
                     ((.reviewRequests // []) | length > 0)' "$fresh_file" >/dev/null; then
             echo "outcome=existing_owner" >> "$GITHUB_OUTPUT"
@@ -1224,7 +1227,7 @@ jobs:
       pull-requests: write
       actions: read
     steps:
-      - name: Revalidate and queue the existing pro-review daemon
+      - name: Revalidate and hand the PR to a person
         id: handoff
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1294,7 +1297,7 @@ jobs:
                   # token, so CI genuinely re-fires on the new head, and the
                   # autopilot:autofixed label already forces tier=review on it.
                   # Handing off this SHA now would race that rerun — if it later
-                  # fails, admission would reject the persistent pro-review label
+                  # fails, admission would reject the persistent handoff label
                   # as an existing owner while nothing revisits an already
                   # processed SHA, stranding the repair with no active owner.
                   skip "the repaired head's own CI completion selects the next owner, not this push"
@@ -1403,7 +1406,7 @@ jobs:
           # same head may still be queued behind this very invocation, with
           # its own repair attempt still owed — exactly what triage's own
           # reconciliation (the same two marker blocks below) already
-          # defers for. Applying pro-review here first would let autofix's
+          # defers for. Applying the handoff label here first would let autofix's
           # admission gate on the queued sibling's own callback see an
           # existing owner label and skip its repair turn entirely (this is
           # the finding: a red no-change callback handing off before a
@@ -1546,7 +1549,7 @@ jobs:
             [ "$head_sha" = "$expected_sha" ] || { block_reason="head moved from expected $expected_sha to $head_sha"; return 1; }
             case "$state" in OPEN|open) : ;; *) block_reason="PR is not open"; return 1 ;; esac
             [ "$(jq -r '.isDraft // false' "$file")" = "false" ] || { block_reason="PR is a draft"; return 1; }
-            for owner_label in pro-review skip-pro-review claimed loop-run; do
+            for owner_label in autopilot:needs-human pro-review skip-pro-review claimed loop-run; do
               if jq -e --arg label "$owner_label" 'any(.labels[]?; .name == $label)' "$file" >/dev/null; then
                 block_reason="existing owner label '$owner_label'"
                 return 1
@@ -1568,6 +1571,17 @@ jobs:
             --json number,state,author,assignees,reviewRequests,baseRefName,headRefName,headRefOid,isCrossRepository,isDraft,labels > "$fresh_file"
           if ! validate_target "$fresh_file"; then skip "$block_reason"; fi
 
+          gh label create "autopilot:needs-human" --repo "$GITHUB_REPOSITORY" \
+            --color 5319e7 --description "Autopilot: stopped here — a person merges, fixes or closes it" \
+            || gh api "repos/$GITHUB_REPOSITORY/labels/autopilot:needs-human" --silent
+          # Recheck right before the label: a new author or head may have arrived
+          # during API calls.
+          gh pr view "$num" --repo "$GITHUB_REPOSITORY" \
+            --json number,state,author,assignees,reviewRequests,baseRefName,headRefName,headRefOid,isCrossRepository,isDraft,labels > "$fresh_file"
+          if ! validate_target "$fresh_file"; then skip "$block_reason"; fi
+          gh pr edit "$num" --repo "$GITHUB_REPOSITORY" --add-label "autopilot:needs-human"
+
+          # Comment only once the label is on: it says the autopilot has stopped here.
           marker="<!-- dependency-autopilot-handoff:$expected_sha -->"
           gh api "repos/$GITHUB_REPOSITORY/issues/$num/comments?per_page=100" --paginate --slurp > "$comments_file"
           if ! jq -e --arg marker "$marker" '
@@ -1578,22 +1592,13 @@ jobs:
               ' "$comments_file" >/dev/null; then
             body=$(printf '%s\n%s\n%s\n%s\n%s' \
               "$marker" \
-              "Requesting review for PR #$num at \`$expected_sha\`." \
+              "PR #$num needs a person at \`$expected_sha\`. The autopilot has stopped here and nothing else will pick this up." \
               "Producer outcome: \`$producer_outcome\`." \
               "Source CI: $run_url" \
-              "Next owner: the existing pro-review daemon once the pro-review label is present. This request is not a completed review or a merge; see the handoff job for enqueue failures.")
+              "Next: merge it, fix it or close it. The autopilot leaves this PR alone while it carries \`autopilot:needs-human\`.")
             gh pr comment "$num" --repo "$GITHUB_REPOSITORY" --body "$body"
           fi
-          gh label create "pro-review" --repo "$GITHUB_REPOSITORY" \
-            --color 5319e7 --description "Existing pro-review daemon queue" \
-            || gh api "repos/$GITHUB_REPOSITORY/labels/pro-review" --silent
-          # Recheck after the audit write as well: a new author or head may have
-          # arrived during API calls. Repeated events reuse the request above.
-          gh pr view "$num" --repo "$GITHUB_REPOSITORY" \
-            --json number,state,author,assignees,reviewRequests,baseRefName,headRefName,headRefOid,isCrossRepository,isDraft,labels > "$fresh_file"
-          if ! validate_target "$fresh_file"; then skip "$block_reason"; fi
-          gh pr edit "$num" --repo "$GITHUB_REPOSITORY" --add-label "pro-review"
 
-          handoff_status="queued"
-          detail="queued $expected_sha for the existing pro-review daemon; consumption is verified separately"
-          echo "::notice::$detail"
+          handoff_status="needs a person"
+          detail="PR #$num at $expected_sha is waiting for a person; nothing else will act on it"
+          echo "::warning::$detail"
