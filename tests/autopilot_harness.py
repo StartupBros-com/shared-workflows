@@ -15,6 +15,8 @@ WORKFLOW = yaml.safe_load((ROOT / ".github/workflows/dependency-autopilot.yml").
 OLD_SHA = "a" * 40
 NEW_SHA = "b" * 40
 BRANCH = "dependabot/npm/pkg-2.0.0"
+HANDOFF_LABEL = "autopilot:needs-human"
+HANDED_OFF = "Handoff: needs a person"
 RUN = {
     "event": "pull_request",
     "headSha": OLD_SHA,
@@ -255,10 +257,10 @@ def mutation_calls(harness):
     ) or c[:2] == ["git", "push"]]
 
 
-def assert_queued(testcase, harness):
-    edits = [c for c in harness.calls() if c[:3] == ["gh", "pr", "edit"] and "pro-review" in c]
+def assert_handed_to_person(testcase, harness):
+    edits = [c for c in harness.calls() if c[:3] == ["gh", "pr", "edit"] and HANDOFF_LABEL in c]
     testcase.assertEqual(len(edits), 1, harness.calls())
-    testcase.assertIn("Handoff: queued", harness.summary.read_text())
+    testcase.assertIn(HANDED_OFF, harness.summary.read_text())
     testcase.assertFalse(any(c[:3] == ["gh", "pr", "merge"] for c in harness.calls()))
 
 
@@ -268,7 +270,7 @@ def assert_run_inadmissible_everywhere(testcase, **run_config):
     unconfirmable/blank field). Every site that consumes the triggering run
     (triage's "triage" step, autofix's "pre" step, handoff) rejects it
     gracefully: producers reach stale_rejected with no mutation calls and
-    no Codex invocation, and handoff exits nonzero without queuing."""
+    no Codex invocation, and handoff exits nonzero without handing off."""
     for job, step_id in (("triage", "triage"), ("autofix", "pre")):
         with testcase.subTest(job=job, run_config=run_config):
             harness = testcase.harness(**run_config)
@@ -280,14 +282,14 @@ def assert_run_inadmissible_everywhere(testcase, **run_config):
     result = testcase.handoff(harness)
     testcase.assertNotEqual(result.returncode, 0)
     testcase.assertEqual(mutation_calls(harness), [])
-    testcase.assertNotIn("Handoff: queued", harness.summary.read_text())
+    testcase.assertNotIn(HANDED_OFF, harness.summary.read_text())
 
 
 def assert_run_provenance_fetch_failure_everywhere(testcase, **run_config):
     """Round-12 P0: shared body for "the single-run REST fetch itself
     fails outright" — a harder failure than a disagreeing field, so
     producers abort non-zero rather than reaching a graceful stale_rejected
-    outcome; handoff likewise exits non-zero without queuing."""
+    outcome; handoff likewise exits non-zero without handing off."""
     for job, step_id in (("triage", "triage"), ("autofix", "pre")):
         with testcase.subTest(job=job, run_config=run_config):
             harness = testcase.harness(**run_config)

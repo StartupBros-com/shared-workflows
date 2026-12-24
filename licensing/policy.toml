@@ -19,6 +19,9 @@ aliases = [
   "StartupBros",
   "StartupBros LLC",
   "StartupBros / House of Vibe",
+  # The org's display name on GitHub. "Add a license" in the new-repository form
+  # writes it, so any repository created that way starts with this line.
+  "StartupBros.com",
   # The placeholder synthetic-panel was published with. Every commit there is ours.
   "synthetic-panel contributors",
 ]
